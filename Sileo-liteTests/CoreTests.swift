@@ -167,6 +167,33 @@ final class ArchiveAndCompressionTests: XCTestCase {
 }
 
 final class SecurityAnalyzerTests: XCTestCase {
+    func testDiagnosticBridgeKeepsRemoteCallPermissionAndDynamicSelectorWarnings() {
+        let literal = "r_msg2_main_diagnostic('0x1000', 'subviews', 0, 0, 0, 0);"
+        let report = SecurityAnalyzer.analyze(script: literal, manifest: FixtureSpec().manifest, snapshot: fixtureSnapshot())
+        XCTAssertTrue(report.detectedAPIs.contains("r_msg2_main_diagnostic"))
+        XCTAssertTrue(report.requiredPermissions.contains("remote-call"))
+        XCTAssertFalse(report.findings.contains { $0.ruleID == "js.unknown-function" })
+        let dynamic = "var selector = ['sub', 'views'].join(''); r_msg2_main_diagnostic('0x1000', selector, 0, 0, 0, 0);"
+        let dynamicReport = SecurityAnalyzer.analyze(script: dynamic, manifest: FixtureSpec().manifest, snapshot: fixtureSnapshot())
+        XCTAssertTrue(dynamicReport.findings.contains { $0.ruleID == "js.dynamic-selector" })
+        XCTAssertEqual(dynamicReport.kernelRisk, .unknown)
+    }
+
+    func testDiagnosticSandboxNeverClaimsRemoteCompletion() async {
+        let script = """
+        var r = JSON.parse(r_msg2_main_diagnostic('0x1000', 'subviews', 0, 0, 0, 0));
+        if (r.schema !== 1 || r.status !== 'sandbox_mock_unavailable' || r.callbackEntered !== false ||
+            r.callbackReturned !== false || r.syncOK !== false || r.transportVerified !== false || r.value !== '0x0') {
+            throw new Error('Sandbox must not claim real RemoteCall completion');
+        }
+        log('diagnostic mock only');
+        """
+        let result = await TweakSandbox.simulate(script: script, manifest: FixtureSpec().manifest)
+        XCTAssertEqual(result.status, "completed", "\(result.errors)")
+        XCTAssertEqual(result.apiCalls["r_msg2_main_diagnostic"], 1)
+        XCTAssertTrue(result.logs.contains { $0.contains("diagnostic mock only") })
+    }
+
     func testSafeBridgeUsageIsParsedWithoutHighRiskFindings() {
         let report = SecurityAnalyzer.analyze(script: FixtureSpec.safeScript, manifest: FixtureSpec().manifest, snapshot: fixtureSnapshot())
         XCTAssertEqual(report.staticStatus, "Complete")
