@@ -24,7 +24,24 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - name: Fetch exact branch commit with matching Git object format
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics-artifacts
+          {
+            FORMAT=sha1
+            if [ "${#GITHUB_SHA}" -eq 64 ]; then FORMAT=sha256; fi
+            git init --object-format="$FORMAT" .
+            git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+            git -c protocol.version=2 fetch --depth=1 --no-tags origin "$GITHUB_REF_NAME"
+            ACTUAL=$(git rev-parse FETCH_HEAD)
+            if [ "$ACTUAL" != "$GITHUB_SHA" ]; then
+              printf 'Ref changed: expected %s, fetched %s; run the latest workflow instead.\n' "$GITHUB_SHA" "$ACTUAL"
+              exit 1
+            fi
+            git checkout --detach FETCH_HEAD
+          } 2>&1 | tee diagnostics-artifacts/checkout.log
       - name: Test diagnostic wrapper with stub transport (not live iOS)
         run: node --test Tools/diagnostics-tests.mjs
       - name: Select newest installed stable Xcode and record toolchain
