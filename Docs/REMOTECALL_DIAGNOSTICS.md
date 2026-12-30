@@ -27,7 +27,7 @@ flags false. This is explicitly a mock and never reports remote success.
 
 `.github/workflows/remotecall-diagnostics.yml` runs on pushes affecting its own
 file or the engine in this branch. It selects the newest installed stable Xcode
-on macos-26, keeps dependency revisions from Package.resolved and attempts an
+on macos-26-intel, keeps dependency revisions from Package.resolved and attempts an
 unsigned Release build. SDK/dependency availability may cause a build failure.
 Deployment target, bundle ID, runtime backend and signing privileges are unchanged.
 Current build number override: 18. The app also contains RemoteCallDiagnosticsBuild.json.

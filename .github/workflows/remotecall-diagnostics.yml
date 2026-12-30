@@ -21,7 +21,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    # ARM hosted capacity failed before acquiring a runner; cross-compile on Intel.
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - name: Fetch exact branch commit with matching Git object format
