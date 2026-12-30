@@ -5,6 +5,10 @@ on:
     branches: ["lober26/remotecall-diagnostics"]
     paths:
       - "Sileo-lite/Engine/lara/views/tweaks/cyanide/tools/JSTweakEngine.swift"
+      - "Sileo-lite/Core/SecurityAnalyzer.swift"
+      - "Sileo-lite/Core/TweakSandbox.swift"
+      - "Sileo-liteTests/CoreTests.swift"
+      - "Tools/diagnostics-tests.mjs"
       - ".github/workflows/remotecall-diagnostics.yml"
   workflow_dispatch:
 
@@ -21,6 +25,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Test diagnostic wrapper with stub transport (not live iOS)
+        run: node --test Tools/diagnostics-tests.mjs
       - name: Select newest installed stable Xcode and record toolchain
         shell: bash
         run: |
