@@ -223,6 +223,49 @@ final class JSTweakEngine {
         return cls
     }
 
+    // Lober26 diagnostic addition. Does not alter the legacy bridge.
+    // Completion here describes the wrapper, NOT remote_objc/transport success.
+    private func remoteMsgMainDiagnostic(selName: String, target: UInt64, args: [UInt64]) -> String {
+        func reply(_ status: String, _ entered: Bool = false,
+                   _ returned: Bool = false, _ syncOK: Bool = false,
+                   _ value: UInt64 = 0) -> String {
+            let object: [String: Any] = [
+                "schema": 1, "status": status,
+                "callbackEntered": entered, "callbackReturned": returned,
+                "syncOK": syncOK, "value": hexString(value),
+                "transportVerified": false
+            ]
+            // Fixed JSON-safe keys and values; never includes pointers except value.
+            guard let data = try? JSONSerialization.data(withJSONObject: object),
+                  let text = String(data: data, encoding: .utf8) else {
+                return "{\"schema\":1,\"status\":\"serialization_failed\"}"
+            }
+            return text
+        }
+        guard target != 0 else { return reply("invalid_target") }
+        cyRemoteLock.lock()
+        defer { cyRemoteLock.unlock() }
+        guard let (proc, _) = activeRemote() else { return reply("remote_unavailable") }
+        let sel = remoteSelector(proc, selName)
+        guard sel != 0 else { return reply("selector_unavailable") }
+        var a = Array(args.prefix(4))
+        while a.count < 4 { a.append(0) }
+        var entered = false
+        var returned = false
+        var value: UInt64 = 0
+        let syncOK = proc.doSync(onMainThread: {
+            entered = true
+            value = remote_msg(proc, target, sel, a[0], a[1], a[2], a[3])
+            returned = true
+            return true
+        })
+        guard entered else { return reply("callback_not_entered", entered, returned, syncOK, value) }
+        guard returned else { return reply("callback_not_returned", entered, returned, syncOK, value) }
+        guard syncOK else { return reply("sync_failed_after_callback", entered, returned, syncOK, value) }
+        return reply(value == 0 ? "wrapper_completed_zero_unverified" : "wrapper_completed_nonzero_unverified",
+                     entered, returned, syncOK, value)
+    }
+
     private func remoteMsg(selName: String, target: UInt64, args: [UInt64], onMain: Bool) -> UInt64 {
         guard target != 0 else { return 0 }
         cyRemoteLock.lock()
@@ -343,6 +386,17 @@ final class JSTweakEngine {
             return self.hexString(res)
         }
         install("r_msg2_main", rMsgMain, in: ctx)
+
+        // JSON string avoids introducing an NSDictionary-returning block ABI.
+        let rMsgMainDiagnostic: @convention(block) (JSValue, JSValue, JSValue, JSValue, JSValue, JSValue) -> String = { [weak self] targetVal, selVal, a1, a2, a3, a4 in
+            guard let self, self.isActive(gen) else {
+                return "{\"schema\":1,\"status\":\"inactive_generation\"}"
+            }
+            return self.remoteMsgMainDiagnostic(
+                selName: selVal.toString() ?? "", target: self.jsToU64(targetVal),
+                args: [self.jsToU64(a1), self.jsToU64(a2), self.jsToU64(a3), self.jsToU64(a4)])
+        }
+        install("r_msg2_main_diagnostic", rMsgMainDiagnostic, in: ctx)
 
         let rNsStr: @convention(block) (JSValue) -> String = { [weak self] strVal in
             guard let self, self.isActive(gen) else { return "0x0" }
