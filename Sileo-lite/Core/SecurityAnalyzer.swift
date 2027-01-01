@@ -52,7 +52,7 @@ enum JavaScriptParser {
 enum SecurityAnalyzer {
     static let knownRuntimeAPIs: Set<String> = [
         "log", "r_pref_str", "r_pref_num", "r_pref_bool", "r_class", "r_sel", "r_responds",
-        "r_msg2", "r_msg2_main", "r_nsstr", "dz_zero_system_file_page",
+        "r_msg2", "r_msg2_main", "r_msg2_main_diagnostic", "r_nsstr", "dz_zero_system_file_page",
         "on_cleanup",
         "sileo_gravity_apply", "sileo_gravity_stop",
         "sileo_snow_apply", "sileo_snow_stop",
@@ -262,7 +262,7 @@ enum SecurityAnalyzer {
                             add(.critical, "System filesystem", "Direct file-page zeroing API", "dz_zero_system_file_page changes a system asset page through VFS. Sileo-lite disables this primitive and blocks packages requesting it.", node: node, rule: "js.vfs-zero")
                             permissions.insert("vfs-write")
                             highestKernelRisk = .high
-                        } else if name == "r_msg2" || name == "r_msg2_main" {
+                        } else if name == "r_msg2" || name == "r_msg2_main" || name == "r_msg2_main_diagnostic" {
                             privilegedCallSeen = true
                             permissions.insert("remote-call")
                             if highestKernelRisk == .none { highestKernelRisk = .low }

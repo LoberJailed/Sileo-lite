@@ -1,0 +1,119 @@
+name: RemoteCall diagnostics unsigned IPA
+
+on:
+  push:
+    branches: ["lober26/remotecall-diagnostics"]
+    paths:
+      - "Sileo-lite/Engine/lara/views/tweaks/cyanide/tools/JSTweakEngine.swift"
+      - "Sileo-lite/Core/SecurityAnalyzer.swift"
+      - "Sileo-lite/Core/TweakSandbox.swift"
+      - "Sileo-liteTests/CoreTests.swift"
+      - "Tools/diagnostics-tests.mjs"
+      - ".github/workflows/remotecall-diagnostics.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remotecall-diagnostics-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # ARM hosted capacity failed before acquiring a runner; cross-compile on Intel.
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - name: Fetch exact branch commit with matching Git object format
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics-artifacts
+          {
+            FORMAT=sha1
+            if [ "${#GITHUB_SHA}" -eq 64 ]; then FORMAT=sha256; fi
+            git init --object-format="$FORMAT" .
+            git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+            git -c protocol.version=2 fetch --depth=1 --no-tags origin "$GITHUB_REF_NAME"
+            ACTUAL=$(git rev-parse FETCH_HEAD)
+            if [ "$ACTUAL" != "$GITHUB_SHA" ]; then
+              printf 'Ref changed: expected %s, fetched %s; run the latest workflow instead.\n' "$GITHUB_SHA" "$ACTUAL"
+              exit 1
+            fi
+            git checkout --detach FETCH_HEAD
+          } 2>&1 | tee diagnostics-artifacts/checkout.log
+      - name: Test diagnostic wrapper with stub transport (not live iOS)
+        run: node --test Tools/diagnostics-tests.mjs
+      - name: Select newest installed stable Xcode and record toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics-artifacts
+          XCODE_APP=$(python3 - <<'PY'
+          import glob, plistlib
+          candidates = []
+          for path in glob.glob('/Applications/Xcode*.app'):
+              with open(path + '/Contents/Info.plist', 'rb') as f:
+                  info = plistlib.load(f)
+              version = info.get('CFBundleShortVersionString', '')
+              if 'beta' not in path.lower() and all(x.isdigit() for x in version.split('.')):
+                  candidates.append((tuple(map(int, version.split('.'))), path))
+          if not candidates:
+              raise SystemExit('No installed stable Xcode found')
+          print(max(candidates)[1])
+          PY
+          )
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version | tee diagnostics-artifacts/toolchain.txt
+          xcodebuild -showsdks | tee -a diagnostics-artifacts/toolchain.txt
+          git rev-parse HEAD | tee diagnostics-artifacts/source-commit.txt
+          grep -q 'install("r_msg2_main_diagnostic"' Sileo-lite/Engine/lara/views/tweaks/cyanide/tools/JSTweakEngine.swift
+      - name: Build device application without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project Sileo-lite.xcodeproj -scheme Sileo-lite \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/SileoDiagnosticsDerived" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SileoDiagnosticsPackages" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= CURRENT_PROJECT_VERSION=18 build \
+            2>&1 | tee diagnostics-artifacts/xcodebuild.log
+      - name: Package unsigned IPA and identify diagnostic build
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/SileoDiagnosticsDerived/Build/Products/Release-iphoneos/Sileo-lite.app"
+          test -d "$APP"
+          export APP
+          python3 - <<'PY'
+          import json, os
+          app = os.environ['APP']
+          with open(app + '/RemoteCallDiagnosticsBuild.json', 'w') as f:
+              json.dump({'commit': os.environ['GITHUB_SHA'], 'bridge': 'r_msg2_main_diagnostic',
+                         'author': 'Lober26', 'transportVerified': False,
+                         'deviceTested': False, 'signed': False}, f, indent=2)
+          PY
+          mkdir -p "$RUNNER_TEMP/SileoDiagnosticsIPA/Payload"
+          ditto "$APP" "$RUNNER_TEMP/SileoDiagnosticsIPA/Payload/Sileo-lite.app"
+          cp Sileo-lite/Info.plist diagnostics-artifacts/Source-Info.plist
+          find Sileo-lite -maxdepth 3 -name '*.entitlements' -exec cp {} diagnostics-artifacts/ \;
+          OUT="$GITHUB_WORKSPACE/diagnostics-artifacts/Sileo-lite-RemoteCall-Diagnostics-unsigned.ipa"
+          (cd "$RUNNER_TEMP/SileoDiagnosticsIPA" && /usr/bin/zip -qry "$OUT" Payload)
+          unzip -t "$OUT" > diagnostics-artifacts/zip-validation.txt
+          shasum -a 256 "$OUT" > diagnostics-artifacts/SHA256.txt
+          printf '%s\n' 'Unsigned diagnostic build, not a device-tested release.' \
+            'Requires your existing trusted signing/install method; no certificates included.' \
+            'Keep the existing app and a backup. Do not run Layout Test together with Diagnostics 0.2.0.' \
+            'Wrapper completion does not verify transport, real nil or main-thread identity.' \
+            > diagnostics-artifacts/README.txt
+      - name: Upload build output and logs even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sileo-lite-RemoteCall-Diagnostics-${{ github.run_number }}
+          path: diagnostics-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
